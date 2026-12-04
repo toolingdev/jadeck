@@ -493,16 +493,22 @@ func (s *Server) presetMotion(w http.ResponseWriter, r *http.Request, do func(*c
 // camera's), then puts back the picture saved with it, if any.
 func (s *Server) recallPreset(w http.ResponseWriter, r *http.Request) {
 	s.presetMotion(w, r, func(u *cams.Unit, p *store.Preset) error {
-		if err := u.Svc.RecallPresetAt(p.Slot, s.presetSpeed(u, p.ID)); err != nil {
-			return err
-		}
-		if len(p.Exposure) > 0 {
-			if err := s.applyPicture(r.Context(), u, p.Exposure); err != nil {
-				s.Log.Warn("preset picture not applied", "preset", p.Name, "err", err)
-			}
-		}
-		return nil
+		return s.recallLikeButton(r.Context(), u, p)
 	})
+}
+
+// recallLikeButton is every preset recall (button, macro, agent): the
+// preset's own recall speed, then the picture saved with it, if any.
+func (s *Server) recallLikeButton(ctx context.Context, u *cams.Unit, p *store.Preset) error {
+	if err := u.Svc.RecallPresetAt(p.Slot, s.presetSpeed(u, p.ID)); err != nil {
+		return err
+	}
+	if len(p.Exposure) > 0 {
+		if err := s.applyPicture(ctx, u, p.Exposure); err != nil {
+			s.Log.Warn("preset picture not applied", "preset", p.Name, "err", err)
+		}
+	}
+	return nil
 }
 
 // storePreset saves the position. Optional body: {"picture": true}

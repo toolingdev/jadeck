@@ -65,6 +65,25 @@ that is unassigned (no channel yet) is a validation error.
 | `type` | string  | Exactly `"delay"`. |
 | `ms`   | integer | Milliseconds to wait, 0–60000. |
 
+### `camera_preset` — recall a camera preset
+
+```json
+{"type": "camera_preset", "preset": "Piano"}
+{"type": "camera_preset", "preset": "Choir", "camera": "Balcony"}
+```
+
+| Field    | Type   | Rules |
+|----------|--------|-------|
+| `type`   | string | Exactly `"camera_preset"`. |
+| `preset` | string | Required. A preset name on that camera, matched case-insensitively. |
+| `camera` | string | Optional. A camera's name or id; left out, the main camera (whichever camera is main when the macro runs). A named camera is stored by its id, so renaming the camera keeps the step working. |
+
+The recall is the same as tapping the preset: the camera moves at the
+preset's own recall speed (else the camera's), then the picture
+settings saved with the preset are put back. Saved steps also carry
+`cameraName`, the camera's name at save time, for display; it is
+ignored on input.
+
 ## The favorites (for `channelName`)
 
 The owner's eight, as shipped in the app config — slot order is
