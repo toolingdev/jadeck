@@ -9,7 +9,8 @@
 //	{"type": "switcher", "action": "cut"}
 //	{"type": "switcher", "action": "fade", "durationMs": 1000}
 //	{"type": "slides", "action": "next"}
-//	{"type": "camera_preset", "preset": "Pulpit"}                   (preset name)
+//	{"type": "camera_preset", "preset": "Pulpit"}                   (preset name, main camera)
+//	{"type": "camera_preset", "preset": "Piano", "camera": "Stage"}  (another camera, by name or id)
 //	{"type": "delay", "ms": 500}
 //
 // "wing_mute" (the Python build's name) is accepted and stored as
@@ -68,7 +69,12 @@ type Step struct {
 	Input       int    `json:"input,omitempty"`
 	DurationMs  int    `json:"durationMs,omitempty"`
 	Preset      string `json:"preset,omitempty"`
-	Ms          *int   `json:"ms,omitempty"`
+	// camera_preset: the camera's id ("" = the main camera). Input may
+	// name the camera; it is stored by id so a camera rename keeps it.
+	Camera string `json:"camera,omitempty"`
+	// CameraName is the camera's name when the macro was saved (display).
+	CameraName string `json:"cameraName,omitempty"`
+	Ms         *int   `json:"ms,omitempty"`
 	// addon steps: an add-on's action on one of its connections
 	Addon      string         `json:"addon,omitempty"`
 	Connection string         `json:"connection,omitempty"`
@@ -84,8 +90,11 @@ type Env struct {
 	FavoriteLabels func() []string
 	// MaxChannel is the mixer's top channel (0 = no mixer: 1..64 allowed).
 	MaxChannel int
-	// PresetExists checks a camera preset name.
-	PresetExists func(name string) bool
+	// Camera resolves a camera reference (id or name; "" = the main
+	// camera) to its id and name. nil: only the main camera exists.
+	Camera func(ref string) (id, name string, ok bool)
+	// PresetExists checks a preset name on a camera (id; "" = main).
+	PresetExists func(camera, name string) bool
 	// AddonAction resolves an add-on action's label ("" + false = unknown).
 	AddonAction func(addon, action string) (label string, ok bool)
 }
@@ -94,7 +103,7 @@ var allowed = map[string][]string{
 	"mixer_mute":    {"type", "channel", "channelName", "muted"},
 	"switcher":      {"type", "action", "input", "durationMs"},
 	"slides":        {"type", "action"},
-	"camera_preset": {"type", "preset"},
+	"camera_preset": {"type", "preset", "camera", "cameraName"},
 	"delay":         {"type", "ms"},
 	"addon":         {"type", "addon", "action", "connection", "params", "label"},
 }
@@ -264,7 +273,31 @@ func validateStep(n int, raw any, env Env) (Step, error) {
 		if p == "" {
 			return Step{}, verr("step %d: camera_preset needs \"preset\" (a preset name)", n)
 		}
-		if env.PresetExists != nil && !env.PresetExists(p) {
+		ref, _ := s["camera"].(string)
+		ref = strings.TrimSpace(ref)
+		if v, present := s["camera"]; present {
+			if _, ok := v.(string); !ok {
+				return Step{}, verr("step %d: \"camera\" must be a camera name or id", n)
+			}
+		}
+		if env.Camera != nil {
+			id, name, ok := env.Camera(ref)
+			if !ok {
+				if ref == "" {
+					return Step{}, verr("step %d: no camera is set up yet", n)
+				}
+				return Step{}, verr("step %d: no camera named %q", n, ref)
+			}
+			if ref != "" {
+				out.Camera, out.CameraName = id, name
+			}
+		} else if ref != "" {
+			return Step{}, verr("step %d: no camera named %q", n, ref)
+		}
+		if env.PresetExists != nil && !env.PresetExists(out.Camera, p) {
+			if out.CameraName != "" {
+				return Step{}, verr("step %d: %s has no preset named %q", n, out.CameraName, p)
+			}
 			return Step{}, verr("step %d: no camera preset named %q", n, p)
 		}
 		out.Preset = p
@@ -331,6 +364,9 @@ func Describe(s Step) string {
 	case "slides":
 		return "Slides: " + s.Action
 	case "camera_preset":
+		if s.CameraName != "" {
+			return "Camera " + s.CameraName + ": recall " + s.Preset
+		}
 		return "Camera: recall " + s.Preset
 	case "addon":
 		l := s.Label

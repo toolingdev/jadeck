@@ -22,7 +22,7 @@ func env() Env {
 		},
 		FavoriteLabels: func() []string { return []string{"MAIN", "PC"} },
 		MaxChannel:     48,
-		PresetExists:   func(n string) bool { return n == "Pulpit" },
+		PresetExists:   func(_, n string) bool { return n == "Pulpit" },
 	}
 }
 
@@ -67,6 +67,7 @@ func TestValidate(t *testing.T) {
 		"preview no in":  `{"name":"x","steps":[{"type":"switcher","action":"preview"}]}`,
 		"unknown preset": `{"name":"x","steps":[{"type":"camera_preset","preset":"Balcony"}]}`,
 		"step field":     `{"name":"x","steps":[{"type":"delay","ms":1,"x":2}]}`,
+		"unknown camera": `{"name":"x","steps":[{"type":"camera_preset","preset":"Pulpit","camera":"Loft"}]}`,
 	}
 	for name, js := range bad {
 		if _, err := Validate(doc(js), env()); !errors.Is(err, ErrValidation) {

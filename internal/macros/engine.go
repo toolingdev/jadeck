@@ -17,8 +17,9 @@ type Actions struct {
 	SwitcherCut     func(ctx context.Context) error
 	SwitcherFade    func(ctx context.Context, ms int) error
 	Slides          func(ctx context.Context, action string) error
-	CameraPreset    func(ctx context.Context, name string) error
-	AddonAction     func(ctx context.Context, s Step) (string, error)
+	// CameraPreset recalls a preset on a camera (id; "" = the main one).
+	CameraPreset func(ctx context.Context, camera, name string) error
+	AddonAction  func(ctx context.Context, s Step) (string, error)
 }
 
 type StepResult struct {
@@ -212,7 +213,7 @@ func (e *Engine) device(ctx context.Context, s Step) (string, error) {
 		if d.CameraPreset == nil {
 			return "", fmt.Errorf("camera %w", errMissing)
 		}
-		return "recalled " + s.Preset, d.CameraPreset(ctx, s.Preset)
+		return "recalled " + s.Preset, d.CameraPreset(ctx, s.Camera, s.Preset)
 	case "addon":
 		if d.AddonAction == nil {
 			return "", fmt.Errorf("add-ons %w", errMissing)

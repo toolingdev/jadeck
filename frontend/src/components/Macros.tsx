@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Play, Plus, Pencil, Trash2, Upload, ChevronUp, ChevronDown, X, CheckCircle2, XCircle, Loader2 } from "lucide-react";
-import { api, type Macro, type Step, type RunReport, type MixerStatus, type Preset } from "@/lib/api";
+import { api, type Macro, type Step, type RunReport, type MixerStatus, type Preset, type CameraInfo } from "@/lib/api";
+import { withCam } from "@/lib/camera";
 import type { AddonList } from "@/lib/addons";
 import { usePoll } from "@/lib/hooks";
 import { useLog } from "@/lib/log";
@@ -12,7 +13,7 @@ export function describe(s: Step): string {
     case "mixer_mute": return `${s.muted ? "Mute" : "Unmute"} ${s.channelName ? `${s.channelName} · ` : ""}Ch ${s.channel}`;
     case "switcher": return s.action === "preview" ? `Switcher: preview ${s.input}` : s.action === "fade" ? `Switcher: fade ${s.durationMs ?? 1000} ms` : "Switcher: cut";
     case "slides": return `Slides: ${s.action}`;
-    case "camera_preset": return `Camera: ${s.preset}`;
+    case "camera_preset": return s.cameraName ? `${s.cameraName}: ${s.preset}` : `Camera: ${s.preset}`;
     case "addon": return `${s.addon}: ${s.label || s.action}${s.params?.index ? ` ${s.params.index}` : ""}`;
   }
 }
@@ -101,13 +102,24 @@ const newStep = (type: Step["type"]): Step => {
   }
 };
 
+/** A camera_preset step: which camera (when there is more than one) and
+ *  which of its presets. No camera chosen = the main camera. */
+function PresetStep({ step, cameras, onChange }: { step: Step; cameras: CameraInfo[]; onChange: (p: Partial<Step>) => void }) {
+  const presets = usePoll<Preset[]>(withCam("/api/presets", step.camera ?? ""), 0).data ?? [];
+  return <>
+    {cameras.length > 1 && <Select value={step.camera ?? ""} onChange={(v) => onChange({ camera: v || undefined, cameraName: cameras.find((c) => c.id === v)?.name, preset: "" })}
+      options={[{ value: "", label: "Main camera" }, ...cameras.map((c) => ({ value: c.id, label: c.name }))]} />}
+    <Select value={step.preset ?? ""} onChange={(v) => onChange({ preset: v })} options={[{ value: "", label: "Choose preset…" }, ...presets.map((p) => ({ value: p.name, label: p.name }))]} />
+  </>;
+}
+
 function MacroEditor({ macro, onClose }: { macro: Macro | null; onClose: () => void }) {
   const [name, setName] = useState(macro?.name ?? "");
   const [desc, setDesc] = useState(macro?.description ?? "");
   const [steps, setSteps] = useState<Step[]>(macro?.steps ?? []);
   const [err, setErr] = useState("");
   const mixer = usePoll<MixerStatus>("/api/mixer/status", 0).data;
-  const presets = usePoll<Preset[]>("/api/presets", 0).data ?? [];
+  const cameras = usePoll<CameraInfo[]>("/api/cameras", 0).data ?? [];
   const favs = (mixer?.channels ?? []).filter((c) => c.channel != null);
   const addonList = usePoll<AddonList>("/api/addons", 0).data;
   const addonActs = (addonList?.addons ?? []).filter((a) => a.info.enabled).flatMap((a) => (a.info.manifest.actions ?? []).filter((x) => x.macroStep)
@@ -129,7 +141,7 @@ function MacroEditor({ macro, onClose }: { macro: Macro | null; onClose: () => v
       if (s.type === "delay") o.ms = s.ms;
       if (s.type === "switcher") { o.action = s.action; if (s.action === "preview") o.input = s.input; if (s.action === "fade") o.durationMs = s.durationMs ?? 1000; }
       if (s.type === "slides") o.action = s.action;
-      if (s.type === "camera_preset") o.preset = s.preset;
+      if (s.type === "camera_preset") { o.preset = s.preset; if (s.camera) o.camera = s.camera; }
       if (s.type === "addon") { o.addon = s.addon; o.action = s.action; if (s.connection) o.connection = s.connection; if (s.params && Object.keys(s.params).length) o.params = s.params; }
       return o;
     });
@@ -184,7 +196,7 @@ function MacroEditor({ macro, onClose }: { macro: Macro | null; onClose: () => v
                     ))}
                   </>
                 )}
-                {s.type === "camera_preset" && <Select value={s.preset ?? ""} onChange={(v) => upd(i, { preset: v })} options={[{ value: "", label: "Choose preset…" }, ...presets.map((p) => ({ value: p.name, label: p.name }))]} />}
+                {s.type === "camera_preset" && <PresetStep step={s} cameras={cameras} onChange={(p) => upd(i, p)} />}
               </div>
             </li>
           ))}

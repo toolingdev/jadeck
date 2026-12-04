@@ -8,6 +8,7 @@ import (
 	"github.com/toolingdev/jadeck/sdk/addon"
 	"net/http"
 	"ptz/internal/cams"
+	"ptz/internal/store"
 	"strings"
 
 	"ptz/internal/macros"
@@ -33,7 +34,21 @@ func (s *Server) macroEnv() macros.Env {
 			}
 			return l
 		},
-		PresetExists: func(name string) bool { _, ok := s.presetSlot(name); return ok },
+		Camera: func(ref string) (string, string, bool) {
+			u := s.camByRef(ref)
+			if u == nil {
+				return "", "", false
+			}
+			return u.Cfg.ID, u.Cfg.Name, true
+		},
+		PresetExists: func(camera, name string) bool {
+			u := s.Cams.Get(camera)
+			if u == nil {
+				return false
+			}
+			_, ok := presetByName(u, name)
+			return ok
+		},
 		AddonAction: func(addonID, action string) (string, bool) {
 			if s.Addons == nil {
 				return "", false
@@ -65,21 +80,33 @@ func (s *Server) mainCam() (*cams.Unit, error) {
 	return u, nil
 }
 
-func (s *Server) presetSlot(name string) (int, bool) {
-	u, err := s.mainCam()
-	if err != nil {
-		return 0, false
+// camByRef finds a camera by id or name (case-insensitive); "" is the
+// main camera. nil when there is none.
+func (s *Server) camByRef(ref string) *cams.Unit {
+	ref = strings.TrimSpace(ref)
+	if u := s.Cams.Get(ref); u != nil {
+		return u
 	}
-	l, err := u.Presets.List()
-	if err != nil {
-		return 0, false
-	}
-	for _, p := range l {
-		if strings.EqualFold(p.Name, strings.TrimSpace(name)) {
-			return p.Slot, true
+	for _, u := range s.Cams.List() {
+		if strings.EqualFold(u.Cfg.Name, ref) {
+			return u
 		}
 	}
-	return 0, false
+	return nil
+}
+
+// presetByName finds a camera's preset by name (case-insensitive).
+func presetByName(u *cams.Unit, name string) (*store.Preset, bool) {
+	l, err := u.Presets.List()
+	if err != nil {
+		return nil, false
+	}
+	for i := range l {
+		if strings.EqualFold(l[i].Name, strings.TrimSpace(name)) {
+			return &l[i], true
+		}
+	}
+	return nil, false
 }
 
 // MacroActions wires the engine to this server's devices and camera.
@@ -132,22 +159,25 @@ func (s *Server) MacroActions() macros.Actions {
 			}
 			return fmt.Sprintf("%s on %s → %v", st.Action, l.Name, out), nil
 		},
-		CameraPreset: func(ctx context.Context, name string) error {
-			slot, ok := s.presetSlot(name)
-			if !ok {
-				return fmt.Errorf("no camera preset named %q", name)
+		CameraPreset: func(ctx context.Context, camera, name string) error {
+			u := s.Cams.Get(camera)
+			if u == nil {
+				if camera == "" {
+					return fmt.Errorf("no camera set up yet")
+				}
+				return fmt.Errorf("that camera was removed")
 			}
-			u, err := s.mainCam()
-			if err != nil {
-				return err
+			p, ok := presetByName(u, name)
+			if !ok {
+				return fmt.Errorf("no camera preset named %q on %s", name, u.Cfg.Name)
 			}
 			if !u.Svc.Connected() {
-				return fmt.Errorf("camera not connected")
+				return fmt.Errorf("%s not connected", u.Cfg.Name)
 			}
 			if u.Svc.OperationActive() {
-				return fmt.Errorf("camera is busy (white-balance pick in progress)")
+				return fmt.Errorf("%s is busy (white-balance pick in progress)", u.Cfg.Name)
 			}
-			return u.Svc.RecallPreset(slot)
+			return s.recallLikeButton(ctx, u, p)
 		},
 	}
 }

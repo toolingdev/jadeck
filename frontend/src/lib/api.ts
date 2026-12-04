@@ -119,6 +119,7 @@ export type Step = {
   type: "mixer_mute" | "switcher" | "slides" | "camera_preset" | "delay" | "addon";
   channel?: number; channelName?: string; muted?: boolean;
   action?: string; input?: number; durationMs?: number; preset?: string; ms?: number;
+  camera?: string; cameraName?: string;
   addon?: string; connection?: string; params?: Record<string, unknown>; label?: string;
 };
 export type StepResult = { step: number; type: string; label: string; ok: boolean; detail?: string; error?: string; ms: number };
