@@ -1,8 +1,10 @@
 package store
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 )
 
@@ -61,3 +63,48 @@ func TestOpensPythonDB(t *testing.T) {
 	}
 	t.Logf("python db: %d presets, first %q slot %d", len(l), l[0].Name, l[0].Slot)
 }
+
+func TestNamesUniqueAndReservedSlots(t *testing.T) {
+	s, err := OpenSeeded(filepath.Join(t.TempDir(), "p.db"), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	a, err := s.Create("Piano", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Create("piano", 0); !errors.Is(err, ErrNameTaken) {
+		t.Fatalf("duplicate name: %v", err)
+	}
+	b, _ := s.Create("Band", 0)
+	if _, err := s.Update(b.ID, ptr("PIANO"), nil, false); !errors.Is(err, ErrNameTaken) {
+		t.Fatalf("rename onto another preset: %v", err)
+	}
+	if p, err := s.Update(a.ID, ptr("piano"), nil, false); err != nil || p.Name != "piano" {
+		t.Fatalf("a preset may change its own case: %v %v", p, err)
+	}
+	// Auto slots skip the camera's special presets 90-99.
+	for i := 3; i <= 100; i++ {
+		p, err := s.Create("p"+strconv.Itoa(i), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if Reserved(p.Slot) {
+			t.Fatalf("preset %d got reserved slot %d", i, p.Slot)
+		}
+		if i == 90 && p.Slot != 100 {
+			t.Fatalf("90th preset: slot %d, want 100", p.Slot)
+		}
+	}
+	for i := 101; i <= 117; i++ {
+		if _, err := s.Create("q"+strconv.Itoa(i), 0); err != nil {
+			t.Fatalf("preset %d: %v", i, err)
+		}
+	}
+	if _, err := s.Create("one too many", 0); !errors.Is(err, ErrSlotsFull) {
+		t.Fatalf("118th preset: %v", err)
+	}
+}
+
+func ptr(s string) *string { return &s }

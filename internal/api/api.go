@@ -360,9 +360,17 @@ func (s *Server) createPreset(w http.ResponseWriter, r *http.Request) {
 			fail(w, 422, "slot must be 1-127")
 			return
 		}
+		if store.Reserved(*b.Slot) {
+			fail(w, 422, fmt.Sprintf("slots %d-%d are the camera's special presets (95 opens its menu); pick another", store.ReservedLo, store.ReservedHi))
+			return
+		}
 		slot = *b.Slot
 	}
 	p, err := u.Presets.Create(name, slot)
+	if errors.Is(err, store.ErrNameTaken) {
+		fail(w, 409, fmt.Sprintf("there is already a preset called %q", name))
+		return
+	}
 	if err != nil {
 		fail(w, 400, err.Error())
 		return
@@ -387,15 +395,25 @@ func (s *Server) patchPreset(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &b) {
 		return
 	}
+	var old *store.Preset
 	if b.Name != nil {
-		if len(*b.Name) < 1 || len(*b.Name) > 60 {
+		n := strings.TrimSpace(*b.Name)
+		if len(*b.Name) > 60 || n == "" {
 			fail(w, 422, "name must be 1-60 characters")
 			return
 		}
-		n := strings.TrimSpace(*b.Name)
 		b.Name = &n
+		var err error
+		if old, err = u.Presets.Get(id); err != nil {
+			fail(w, 500, err.Error())
+			return
+		}
 	}
 	p, err := u.Presets.Update(id, b.Name, b.Exposure, b.SetExposure)
+	if errors.Is(err, store.ErrNameTaken) {
+		fail(w, 409, fmt.Sprintf("there is already a preset called %q", *b.Name))
+		return
+	}
 	if err != nil {
 		fail(w, 500, err.Error())
 		return
@@ -403,6 +421,9 @@ func (s *Server) patchPreset(w http.ResponseWriter, r *http.Request) {
 	if p == nil {
 		fail(w, 404, "preset not found")
 		return
+	}
+	if old != nil && old.Name != p.Name {
+		s.renamePresetInMacros(u, old.Name, p.Name)
 	}
 	writeJSON(w, 200, p)
 }
@@ -415,6 +436,20 @@ func (s *Server) deletePreset(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathID(w, r)
 	if !ok {
 		return
+	}
+	// A preset a macro recalls is deleted only when asked twice
+	// (?force=1), so a macro can't silently lose its shot.
+	if r.URL.Query().Get("force") != "1" {
+		if p, err := u.Presets.Get(id); err == nil && p != nil {
+			if names := macroNames(s.macrosUsingPreset(u, p.Name)); len(names) > 0 {
+				writeJSON(w, 409, map[string]any{
+					"detail": fmt.Sprintf("“%s” is used by %s: %s. Deleting it makes %s fail at that step.",
+						p.Name, plural(len(names), "macro", "macros"), strings.Join(names, ", "), plural(len(names), "that macro", "those macros")),
+					"macros": names,
+				})
+				return
+			}
+		}
 	}
 	found, err := u.Presets.Delete(id)
 	if err != nil {
