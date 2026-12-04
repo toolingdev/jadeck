@@ -28,6 +28,7 @@ const (
 	maxMessages = 200 // per channel per day
 	maxChannels = 24
 	maxName     = 40
+	maxTimer    = 6 * 3600 // seconds
 )
 
 var (
@@ -71,6 +72,24 @@ type Timer struct {
 	EndsAt  time.Time `json:"endsAt"`
 	Left    int       `json:"left"` // seconds, when paused
 	Total   int       `json:"total"`
+}
+
+// clone copies a message with its own Seen and Replies, so a copy handed
+// out of the store (and encoded after the lock is released) never shares
+// memory with the stored one.
+func (m Message) clone() Message {
+	m.Seen = append([]string{}, m.Seen...)
+	m.Replies = append([]Reply{}, m.Replies...)
+	return m
+}
+
+// clone copies a timer (nil stays nil).
+func (t *Timer) clone() *Timer {
+	if t == nil {
+		return nil
+	}
+	c := *t
+	return &c
 }
 
 type channelData struct {
@@ -345,7 +364,7 @@ func (s *Store) Send(id, text, from string) (Message, error) {
 	if len(c.Messages) > maxMessages {
 		c.Messages = c.Messages[len(c.Messages)-maxMessages:]
 	}
-	return m, s.changed()
+	return m.clone(), s.changed()
 }
 
 // Clear empties a channel's messages (the stage screens go blank).
@@ -432,7 +451,7 @@ func (s *Store) Reply(id, msgID, screen, text string) (Message, error) {
 		if c.OneAnswer {
 			m.Done = true
 		}
-		return *m, s.changed()
+		return m.clone(), s.changed()
 	}
 	return Message{}, errorf("that cue is gone")
 }
@@ -457,7 +476,7 @@ func (s *Store) Timer(id string, op TimerOp) (*Timer, error) {
 	t := c.Timer
 	switch op.Op {
 	case "start":
-		if op.Seconds < 1 || op.Seconds > 6*3600 {
+		if op.Seconds < 1 || op.Seconds > maxTimer {
 			return nil, errorf("a timer runs 1 second to 6 hours")
 		}
 		label := strings.TrimSpace(op.Label)
@@ -467,13 +486,13 @@ func (s *Store) Timer(id string, op TimerOp) (*Timer, error) {
 		t = &Timer{Label: label, Running: true, EndsAt: now.Add(time.Duration(op.Seconds) * time.Second), Total: op.Seconds}
 	case "pause":
 		if t == nil || !t.Running {
-			return t, nil
+			return t.clone(), nil
 		}
-		t.Left = int(t.EndsAt.Sub(now).Round(time.Second) / time.Second)
+		t.Left = max(0, int(t.EndsAt.Sub(now).Round(time.Second)/time.Second))
 		t.Running = false
 	case "resume":
 		if t == nil || t.Running {
-			return t, nil
+			return t.clone(), nil
 		}
 		t.EndsAt = now.Add(time.Duration(t.Left) * time.Second)
 		t.Running = true
@@ -481,20 +500,29 @@ func (s *Store) Timer(id string, op TimerOp) (*Timer, error) {
 		if t == nil {
 			return nil, errorf("no timer is running")
 		}
-		d := time.Duration(op.Seconds) * time.Second
-		if t.Running {
-			t.EndsAt = t.EndsAt.Add(d)
-		} else {
-			t.Left += op.Seconds
+		if op.Seconds == 0 || op.Seconds < -maxTimer || op.Seconds > maxTimer {
+			return nil, errorf("add between -6 hours and 6 hours (not 0)")
 		}
-		t.Total += op.Seconds
+		// What is left stays within 0 .. 6 hours.
+		left := t.Left
+		if t.Running {
+			left = int(t.EndsAt.Sub(now).Round(time.Second) / time.Second)
+		}
+		next := min(max(left+op.Seconds, 0), maxTimer)
+		if t.Running {
+			t.EndsAt = now.Add(time.Duration(next) * time.Second)
+		} else {
+			t.Left = next
+		}
+		added := next - max(left, 0)
+		t.Total = min(max(t.Total+added, next), maxTimer)
 	case "stop":
 		t = nil
 	default:
 		return nil, errorf("timer op must be start, pause, resume, add or stop")
 	}
 	c.Timer = t
-	return t, s.changed()
+	return t.clone(), s.changed()
 }
 
 // ---------------------------------------------------------------- live
@@ -530,7 +558,11 @@ func (s *Store) State(sub *Sub) []ChannelState {
 			continue
 		}
 		s.today(c)
-		st := ChannelState{Channel: c.Channel, Messages: append([]Message{}, c.Messages...), Timer: c.Timer}
+		msgs := make([]Message, len(c.Messages))
+		for i, m := range c.Messages {
+			msgs[i] = m.clone()
+		}
+		st := ChannelState{Channel: c.Channel, Messages: msgs, Timer: c.Timer.clone()}
 		names := map[string]bool{}
 		for o := range s.conns {
 			if o.Screen != "" && (len(o.Channels) == 0 || o.Channels[c.ID]) {
