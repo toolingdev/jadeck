@@ -109,6 +109,73 @@ func presetByName(u *cams.Unit, name string) (*store.Preset, bool) {
 	return nil, false
 }
 
+// stepOnCamera: a camera_preset step recalls on camera u (a step with no
+// camera follows the main one).
+func (s *Server) stepOnCamera(st macros.Step, u *cams.Unit) bool {
+	if st.Type != "camera_preset" {
+		return false
+	}
+	if st.Camera == "" {
+		return u.Cfg.ID == s.Cams.MainID()
+	}
+	return st.Camera == u.Cfg.ID
+}
+
+// macrosUsingPreset lists the macros with a step that recalls preset
+// name on camera u.
+func (s *Server) macrosUsingPreset(u *cams.Unit, name string) []macros.Macro {
+	if s.MacroStore == nil {
+		return nil
+	}
+	l, err := s.MacroStore.List()
+	if err != nil {
+		return nil
+	}
+	var out []macros.Macro
+	for _, m := range l {
+		for _, st := range m.Steps {
+			if s.stepOnCamera(st, u) && strings.EqualFold(st.Preset, name) {
+				out = append(out, m)
+				break
+			}
+		}
+	}
+	return out
+}
+
+func macroNames(l []macros.Macro) []string {
+	var out []string
+	for _, m := range l {
+		out = append(out, m.Name)
+	}
+	return out
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
+}
+
+// renamePresetInMacros points every macro step that recalled preset
+// from on camera u at its new name, so renaming a preset never breaks a
+// macro.
+func (s *Server) renamePresetInMacros(u *cams.Unit, from, to string) {
+	for _, m := range s.macrosUsingPreset(u, from) {
+		for i, st := range m.Steps {
+			if s.stepOnCamera(st, u) && strings.EqualFold(st.Preset, from) {
+				m.Steps[i].Preset = to
+			}
+		}
+		if _, err := s.MacroStore.Update(m.ID, &m); err != nil {
+			s.Log.Warn("macro not updated for preset rename", "macro", m.Name, "err", err)
+			continue
+		}
+		s.Log.Info("macro follows preset rename", "macro", m.Name, "from", from, "to", to)
+	}
+}
+
 // MacroActions wires the engine to this server's devices and camera.
 // Every action looks up the CURRENT device set when it runs, so devices
 // changed in Settings take effect for macros immediately.

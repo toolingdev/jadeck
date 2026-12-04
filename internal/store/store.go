@@ -10,6 +10,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	_ "modernc.org/sqlite"
@@ -18,7 +19,33 @@ import (
 var SeedPresets = []string{"Main", "Whole Venue", "Specials", "Piano",
 	"Special Piano", "Band", "Whole TV View", "Announcements"}
 
-var ErrSlotsFull = errors.New("all 127 preset slots are in use")
+var (
+	ErrSlotsFull = errors.New("all preset slots are in use")
+	ErrNameTaken = errors.New("there is already a preset with that name")
+)
+
+// Presets 90-99 are PTZOptics special functions on many models (95 opens
+// the on-screen menu, others set limits, show the IP address, reboot…).
+// Saving or recalling one of them runs that function instead.
+const ReservedLo, ReservedHi = 90, 99
+
+// Reserved reports whether slot is one of the camera's special presets.
+func Reserved(slot int) bool { return slot >= ReservedLo && slot <= ReservedHi }
+
+// nameTakenLocked: another preset (not id) already has this name,
+// compared case-insensitively.
+func (s *Store) nameTakenLocked(name string, id int64) (bool, error) {
+	all, err := s.listLocked()
+	if err != nil {
+		return false, err
+	}
+	for _, p := range all {
+		if p.ID != id && strings.EqualFold(p.Name, name) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
 
 type Preset struct {
 	ID       int64          `json:"id"`
@@ -127,10 +154,16 @@ func (s *Store) getLocked(id int64) (*Preset, error) {
 	return p, err
 }
 
-// Create adds a preset; slot 0 means "next free slot".
+// Create adds a preset; slot 0 means "next free slot" (never a reserved
+// one). Names are unique, compared case-insensitively.
 func (s *Store) Create(name string, slot int) (*Preset, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if taken, err := s.nameTakenLocked(name, 0); err != nil {
+		return nil, err
+	} else if taken {
+		return nil, ErrNameTaken
+	}
 	if slot == 0 {
 		used := map[int]bool{}
 		all, err := s.listLocked()
@@ -141,7 +174,7 @@ func (s *Store) Create(name string, slot int) (*Preset, error) {
 			used[p.Slot] = true
 		}
 		for c := 1; c <= 127; c++ {
-			if !used[c] {
+			if !used[c] && !Reserved(c) {
 				slot = c
 				break
 			}
@@ -163,6 +196,13 @@ func (s *Store) Create(name string, slot int) (*Preset, error) {
 func (s *Store) Update(id int64, name *string, exposure map[string]any, setExposure bool) (*Preset, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if name != nil {
+		if taken, err := s.nameTakenLocked(*name, id); err != nil {
+			return nil, err
+		} else if taken {
+			return nil, ErrNameTaken
+		}
+	}
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, err

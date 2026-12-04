@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { ChevronUp, ChevronDown, Trash2, Save, Plus, Pencil, Check } from "lucide-react";
-import { api, type Preset } from "@/lib/api";
+import { api, ApiError, type Preset } from "@/lib/api";
 import { usePoll } from "@/lib/hooks";
 import { useCam, withCam } from "@/lib/camera";
 import { CamSource } from "@/dash/header";
@@ -21,7 +21,8 @@ export function PresetGrid({ compact, editable = true }: { compact?: boolean; ed
   const [active, setActive] = useState<number | null>(null);
   const [rename, setRename] = useState<Preset | null>(null);
   const [name, setName] = useState("");
-  const [confirm, setConfirm] = useState<{ p: Preset; what: "store" | "delete" } | null>(null);
+  // force + note: a delete the server refused once because macros use the preset.
+  const [confirm, setConfirm] = useState<{ p: Preset; what: "store" | "delete"; force?: boolean; note?: string } | null>(null);
   const [adding, setAdding] = useState(false);
   // Store options: the picture with the position, and a recall speed of its own.
   const { data: ctl, reload: reloadCtl } = useControls();
@@ -54,7 +55,7 @@ export function PresetGrid({ compact, editable = true }: { compact?: boolean; ed
   };
   const doConfirm = async () => {
     if (!confirm) return;
-    const { p, what } = confirm;
+    const { p, what, force } = confirm;
     setConfirm(null);
     try {
       if (what === "store") {
@@ -62,7 +63,16 @@ export function PresetGrid({ compact, editable = true }: { compact?: boolean; ed
         log("Presets", `Saved the current shot${withPic ? " and picture" : ""} to “${p.name}”`);
         reloadCtl();
       } else {
-        await api(withCam(`/api/presets/${p.id}`, cam), "DELETE");
+        try {
+          await api(withCam(`/api/presets/${p.id}${force ? "?force=1" : ""}`, cam), "DELETE");
+        } catch (e) {
+          // Macros recall it: ask again, saying which, before deleting.
+          if (!force && e instanceof ApiError && e.status === 409) {
+            setConfirm({ p, what, force: true, note: e.message });
+            return;
+          }
+          throw e;
+        }
         log("Presets", `Deleted “${p.name}”`);
       }
     } catch (e) {
@@ -151,7 +161,7 @@ export function PresetGrid({ compact, editable = true }: { compact?: boolean; ed
       </Dialog>
       <Dialog open={!!confirm} onOpenChange={(o) => !o && setConfirm(null)}
         title={confirm?.what === "delete" ? `Delete “${confirm?.p.name}”?` : `Save the current shot to “${confirm?.p.name}”?`}
-        description={confirm?.what === "delete" ? "It leaves the list. The camera's slot is not cleared." : "This replaces the position stored in this preset."}>
+        description={confirm?.what === "delete" ? (confirm.note ? `${confirm.note} Delete it anyway?` : "It leaves the list. The camera's slot is not cleared.") : "This replaces the position stored in this preset."}>
         {confirm?.what === "store" && (
           <div className="mb-4 flex flex-col gap-2 text-sm">
             <div className="recess flex items-center gap-3 rounded-xl border px-3 py-2.5 text-muted">
@@ -172,7 +182,7 @@ export function PresetGrid({ compact, editable = true }: { compact?: boolean; ed
         )}
         <div className="flex justify-end gap-2">
           <Button variant="ghost" onClick={() => setConfirm(null)}>Cancel</Button>
-          <Button variant={confirm?.what === "delete" ? "danger" : "accent"} onClick={doConfirm}>{confirm?.what === "delete" ? "Delete" : "Store preset"}</Button>
+          <Button variant={confirm?.what === "delete" ? "danger" : "accent"} onClick={doConfirm}>{confirm?.what === "delete" ? (confirm.force ? "Delete anyway" : "Delete") : "Store preset"}</Button>
         </div>
       </Dialog>
     </Card>
